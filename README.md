@@ -1,29 +1,40 @@
 # RevoShop
 
-A REST API backend for an e-commerce platform built with Flask and PostgreSQL. RevoShop manages products, categories, users, and orders.
+A REST API backend for an e-commerce platform built with Flask and PostgreSQL. RevoShop manages products, categories, users, orders, authentication, checkout, and inventory.
 
 ## Overview
 
-RevoShop is a REST API backend for a simple e-commerce platform. It lets you manage products, categories, users, and orders, including placing an order that contains one or more products. Data is stored in a PostgreSQL database and all interactions happen through JSON-based HTTP endpoints.
+RevoShop is a REST API backend for a simple e-commerce platform. It provides product, category, user, and order management through JSON-based HTTP endpoints. The API includes JWT authentication, role-based authorization, soft deletion, product slugs, checkout details, server-calculated shipping costs, and automatic stock updates.
 
 ## Features Implemented
 
-- Full CRUD for products, categories, and orders.
-- Many-to-many relationship between orders and products through the `order_items` association table.
-- Data validation on incoming request bodies (required fields, correct types, and value ranges).
-- Error handling with `try`/`except` around database operations, returning meaningful error responses.
-- Deletion guard that blocks removing a product while it is still linked to one or more active orders.
+- Public user registration and JWT login at `/auth/login`.
+- Role-based access control for `admin` and `user` roles.
+- Admin-only CRUD operations for products and categories.
+- Admin-only user management and order deletion.
+- Soft deletion and restore endpoints for users, products, categories, and orders.
+- Unique product slugs, with ID-safe fallback slugs for numeric names.
+- Many-to-many relationship between orders and products through `order_items`, including quantity and `price_at_order`.
+- Server-calculated regular, fast, and cargo shipping costs.
+- Automatic stock reduction when an order is created and restoration when an order is cancelled.
+- Checkout field validation, including Indonesian phone numbers and 5-digit postal codes.
+- Public endpoints only expose active resources by default; admins can include inactive resources with `include_inactive=true`.
+- Error handling for database constraints, insufficient stock, invalid requests, and authorization failures.
+- Deletion guards for products and categories that are still in use.
 
 ## Technologies Used
 
 - Flask
-- SQLAlchemy
+- Flask-CORS
+- Flask-JWT-Extended
 - Flask-Migrate
+- SQLAlchemy
 - PostgreSQL
 - pgAdmin
 - pytest
 - Locust
 - python-dotenv
+- Gunicorn
 
 ## Database Overview
 
@@ -31,25 +42,27 @@ RevoShop uses a PostgreSQL database (`revoshop_db`) with the following tables:
 
 | Table | Description |
 |-------|-------------|
-| `users` | Registered users with username, email, password hash, role, and active status |
-| `categories` | Product categories |
-| `products` | Products with name, description, price, stock quantity, and category reference |
-| `orders` | Customer orders with total price, status (pending/completed/cancelled), and user reference |
-| `order_items` | Association table linking orders to products (many-to-many relationship) |
+| `users` | Registered users with username, email, password hash, role, active status, and soft-delete timestamp |
+| `categories` | Product categories with description, image, active status, and soft-delete timestamp |
+| `products` | Products with name, slug, description, price, stock quantity, category, image, and soft-delete timestamp |
+| `orders` | Customer orders with owner, total price, shipping cost, status, checkout details, and soft-delete timestamp |
+| `order_items` | Association table linking orders to products, with quantity and price at order time |
+
+Valid order statuses are `pending`, `completed`, and `cancelled`.
 
 ## ERD (Entity Relationship Diagram)
 
-![ERD Diagram](screenshot%20diagram%20sql.png)
+![ERD](screenshot-sql-diagram.png)
 
 ## Repository Structure
 
 ```
 .
-├── app.py                 # Flask application entry point and configuration
+├── app.py                 # Application factory, CORS, JWT, migrations, and blueprints
 ├── configuration/         # App configuration
 │   └── extensions.py      # SQLAlchemy database instance
 ├── model/                 # Database models
-│   └── models.py          # User, Product, Order, Category, order_items
+│   └── models.py          # User, Product, Order, Category, and OrderItem
 ├── routes/                # API route handlers (Blueprints)
 │   ├── auth_route.py
 │   ├── categories_route.py
@@ -60,19 +73,24 @@ RevoShop uses a PostgreSQL database (`revoshop_db`) with the following tables:
 │   ├── categories_validation.py
 │   ├── orders_validation.py
 │   ├── products_validation.py
-│   └── users_validation.py
+│   ├── users_validation.py
+│   └── validate.py
 ├── tests/                 # pytest test suite
 │   ├── conftest.py
 │   ├── test_categories.py
-│   └── test_products.py
+│   ├── test_cors.py
+│   ├── test_orders.py
+│   ├── test_products.py
+│   └── test_users.py
 ├── locustfile.py          # Locust load-test scenario
 ├── requirements.txt       # Python dependencies
-├── queries.sql            # SQL queries for table creation and seed data
-├── schema.sql             # PostgreSQL schema dump
-├── seed.sql               # PostgreSQL data dump
-├── migrations/            # Alembic database migrations
-│   └── versions/          # Migration version files
-├── .env.example           # Example environment variables (copy to .env)
+├── queries.sql            # SQL queries
+├── schema.sql             # PostgreSQL schema
+├── seed.sql               # PostgreSQL seed data
+├── migrations/            # Active Alembic migrations
+├── migrations-copy/       # Additional migration history
+├── Procfile               # Render/Gunicorn startup command
+├── .env.example           # Example environment variables
 └── .gitignore
 ```
 
@@ -105,27 +123,37 @@ RevoShop uses a PostgreSQL database (`revoshop_db`) with the following tables:
    pip install -r requirements.txt
    ```
 
-4. Create your environment file by copying the example, then fill in your own values:
+4. Create your environment file:
    ```bash
    # Windows
    copy .env.example .env
    # macOS/Linux
    cp .env.example .env
    ```
-   Then edit `.env` and set your actual `DATABASE_URL` (and `FLASK_DEBUG` if needed).
+
+   Configure `.env` with:
+
+   ```env
+   DATABASE_URL=postgresql://username:password@localhost:5432/revoshop_db
+   JWT_SECRET_KEY=replace-with-a-long-random-secret-key
+   FLASK_DEBUG=True
+   CORS_ORIGINS=http://localhost:3000,https://your-app.vercel.app
+   ```
+
+   `CORS_ORIGINS` accepts a comma-separated list of frontend origins. Trailing slashes are removed automatically.
 
 5. Create the PostgreSQL database:
    ```sql
    CREATE DATABASE revoshop_db;
    ```
 
-6. Set up the schema and seed data using the SQL files:
+6. Set up the schema and seed data:
    ```bash
    psql -U postgres -d revoshop_db -f schema.sql
    psql -U postgres -d revoshop_db -f seed.sql
    ```
 
-   Or run the migrations:
+   Or run migrations:
    ```bash
    flask db upgrade
    ```
@@ -135,7 +163,7 @@ RevoShop uses a PostgreSQL database (`revoshop_db`) with the following tables:
    flask run
    ```
 
-   The server will start at `http://localhost:5000`.
+   The server starts at `http://localhost:5000`.
 
 ## Deployment
 
@@ -143,47 +171,80 @@ The API is deployed on Render and available at:
 
 **[https://module-2-farrasahmad26.onrender.com](https://module-2-farrasahmad26.onrender.com)**
 
-> Note: On Render's free tier the service may take a few seconds to spin up on the first request after being idle.
+The Render/Gunicorn process is defined in `Procfile`:
+
+```text
+web: gunicorn "app:create_app()"
+```
+
+> On Render's free tier, the service may take several seconds to start after being idle.
 
 ## API Endpoints
 
-Postman documentation URL:
-```
+Postman documentation:
+
+```text
 https://documenter.getpostman.com/view/57322437/2sBYApzD2K
 ```
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/products` | Get all products |
-| POST | `/products` | Create a new product |
-| GET | `/products/<id>` | Get a product by ID |
-| PUT | `/products/<id>` | Update a product |
-| DELETE | `/products/<id>` | Soft-delete a product (blocked if used in active orders) |
-| PUT | `/products/restore/<id>` | Restore a soft-deleted product |
-| GET | `/categories` | Get all categories |
-| POST | `/categories` | Create a new category |
-| GET | `/categories/<id>` | Get a category by ID |
-| PUT | `/categories/<id>` | Update a category |
-| DELETE | `/categories/<id>` | Soft-delete a category |
-| PUT | `/categories/restore/<id>` | Restore a soft-deleted category |
-| GET | `/orders` | Get all orders |
-| POST | `/orders` | Create a new order |
-| GET | `/orders/<id>` | Get an order by ID |
-| PUT | `/orders/<id>` | Update an order |
-| DELETE | `/orders/<id>` | Soft-delete an order |
-| GET | `/users` | Get all users |
-| POST | `/users` | Create a new user |
-| GET | `/users/<id>` | Get a user by ID |
-| PUT | `/users/<id>` | Update a user |
-| DELETE | `/users/<id>` | Soft-delete a user |
-| PUT | `/users/restore/<id>` | Restore a soft-deleted user |
-| POST | `/login` | Authenticate a user with email and password |
+Endpoints protected by JWT require:
+
+```text
+Authorization: Bearer <access_token>
+```
+
+| Method | Endpoint | Access | Description |
+|--------|----------|--------|-------------|
+| POST | `/auth/login` | Public | Authenticate with email and password; returns a JWT and user object |
+| POST | `/users` | Public/Admin | Register a user. Public registration always creates a `user`; an admin may create an admin |
+| GET | `/users` | Admin | Get users. Add `?include_inactive=true` to include deactivated users |
+| GET | `/users/<id>` | Admin | Get a user. Add `?include_inactive=true` to include inactive users |
+| PUT | `/users/<id>` | Admin | Update a user's profile, password, or role |
+| DELETE | `/users/<id>` | Admin | Deactivate a user; an admin cannot deactivate their own account |
+| PUT | `/users/restore/<id>` | Admin | Restore a deactivated user |
+| GET | `/categories` | Public | Get active categories. Admins may add `?include_inactive=true` |
+| GET | `/categories/<id>` | Public/Admin | Get a category. Admins may include inactive categories |
+| POST | `/categories` | Admin | Create a category |
+| PUT | `/categories/<id>` | Admin | Update a category |
+| DELETE | `/categories/<id>` | Admin | Soft-delete a category when it has no active products |
+| PUT | `/categories/restore/<id>` | Admin | Restore a category |
+| GET | `/products` | Public/Admin | Get active products. Supports `category_id`; admins may add `include_inactive=true` |
+| GET | `/products/<id>` | Public/Admin | Get a product by ID. Admins may include inactive products |
+| GET | `/products/<slug>` | Public | Get an active product by slug |
+| POST | `/products` | Admin | Create a product and generate or validate a unique slug |
+| PUT | `/products/<id>` | Admin | Update a product |
+| DELETE | `/products/<id>` | Admin | Soft-delete a product unless it is used by an active order |
+| PUT | `/products/restore/<id>` | Admin | Restore a product |
+| GET | `/orders` | JWT | Users see their own orders; admins see all orders |
+| GET | `/orders/<id>` | JWT/Admin | Get an order if the caller owns it or is an admin |
+| POST | `/orders` | JWT | Create an order, validate stock, calculate shipping, and reduce stock |
+| PUT | `/orders/<id>` | Owner/Admin | Update an order status. Only admins may set `completed`; cancelling restores stock |
+| DELETE | `/orders/<id>` | Admin | Soft-delete an order |
+
+### Shipping Costs
+
+Shipping costs are recalculated by the backend and cannot be supplied by the client:
+
+- `regular`: `5` below subtotal `50`; free when subtotal is at least `50`.
+- `fast`: `15`.
+- `cargo`: `8`.
+
+### Authentication and Authorization
+
+- Access tokens expire after one day.
+- A stale token is invalidated if the user is deactivated or their role changes.
+- Public registration cannot assign the `admin` role.
+- Admins cannot change their own role or deactivate their own account.
+- A deactivated account cannot log in or use an existing token.
+- Product and category write operations require the `admin` role.
 
 ## Screenshots
 
 ### pytest (test results)
 
-![SCREENSHOT PYTEST](<Screenshot pytest.png>)
+![SCREENSHOT PYTEST 1](screenshot-pytest-1.png)
+![SCREENSHOT PYTEST 2](screenshot-pytest-2.png)
+![SCREENSHOT PYTEST 3](screenshot-pytest-3.png)
 
 ### Locust (load test dashboard)
 
